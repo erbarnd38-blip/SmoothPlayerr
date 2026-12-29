@@ -1,0 +1,424 @@
+
+name: Build ER Brand Savings APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Create Android Project
+        run: |
+          mkdir -p app/src/main/java/com/erbrand/savings
+
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "ERBrandSavings"
+          include(":app")
+          EOF
+
+          cat > build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application") version "8.7.3" apply false
+              id("org.jetbrains.kotlin.android") version "2.0.21" apply false
+          }
+          EOF
+
+          cat > gradle.properties <<'EOF'
+          android.useAndroidX=true
+          org.gradle.jvmargs=-Xmx2048m
+          EOF
+
+          cat > app/build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.erbrand.savings"
+              compileSdk = 35
+
+              defaultConfig {
+                  applicationId = "com.erbrand.savings"
+                  minSdk = 24
+                  targetSdk = 35
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+              <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+
+              <application
+                  android:theme="@android:style/Theme.Material.NoActionBar"
+                  android:label="ER Brand Savings"
+                  android:allowBackup="true">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+
+                  <receiver android:name=".ReminderReceiver" android:exported="false"/>
+
+                  <receiver android:name=".BootReceiver" android:exported="false">
+                      <intent-filter>
+                          <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                      </intent-filter>
+                  </receiver>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/erbrand/savings/MainActivity.kt <<'EOF'
+          package com.erbrand.savings
+
+          import android.app.*
+          import android.os.*
+          import android.Manifest
+          import android.content.*
+          import android.content.pm.PackageManager
+          import android.graphics.Color
+          import android.graphics.Typeface
+          import android.graphics.drawable.GradientDrawable
+          import android.view.Gravity
+          import android.widget.*
+          import java.text.SimpleDateFormat
+          import java.util.*
+
+          class MainActivity : Activity() {
+              private val prefs by lazy {
+                  getSharedPreferences("savings", MODE_PRIVATE)
+              }
+              private val green = Color.rgb(20, 150, 92)
+              private val done = mutableSetOf<Int>()
+              private lateinit var total: TextView
+              private lateinit var count: TextView
+              private lateinit var remaining: TextView
+              private lateinit var grid: GridLayout
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  window.statusBarColor = Color.rgb(15,23,32)
+                  window.navigationBarColor = Color.rgb(15,23,32)
+
+                  done.addAll(
+                      prefs.getStringSet("done", emptySet())!!
+                          .mapNotNull { it.toIntOrNull() }
+                  )
+
+                  createChannel()
+                  if (Build.VERSION.SDK_INT >= 33 &&
+                      checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                      != PackageManager.PERMISSION_GRANTED) {
+                      requestPermissions(
+                          arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1
+                      )
+                  }
+
+                  ReminderReceiver.schedule(this)
+                  showApp()
+              }
+
+              private fun showApp() {
+                  val scroll = ScrollView(this)
+                  val page = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(18, 25, 18, 25)
+                      setBackgroundColor(Color.rgb(15,23,32))
+                  }
+                  scroll.addView(page)
+
+                  page.addView(txt("ER BRAND  /  SAVINGS", Color.WHITE, 22f, true))
+                  page.addView(txt("365 DAY SAVINGS CHALLENGE",
+                      Color.LTGRAY, 12f))
+
+                  val card = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(20,20,20,20)
+                      background = bg(Color.rgb(27,39,49),20)
+                  }
+                  val lp = LinearLayout.LayoutParams(-1,-2)
+                  lp.topMargin = 20
+                  page.addView(card,lp)
+
+                  card.addView(txt("TOTAL SAVED",Color.LTGRAY,12f))
+                  total = txt("৳ 0",Color.rgb(89,220,150),32f,true)
+                  card.addView(total)
+
+                  count = txt("",Color.WHITE,14f)
+                  remaining = txt("",Color.WHITE,14f)
+                  card.addView(count)
+                  card.addView(remaining)
+
+                  val today = txt(
+                      "আজকের জমা: ৳ ${prefs.getInt(todayKey(),0)}",
+                      Color.WHITE,14f
+                  )
+                  today.setPadding(0,25,0,5)
+                  page.addView(today)
+
+                  page.addView(txt(
+                      "টাকা জমা দিলে সংশ্লিষ্ট নম্বরে চাপ দাও।",
+                      Color.LTGRAY,12f
+                  ))
+
+                  val undo = Button(this).apply {
+                      text = "শেষ জমা বাতিল"
+                      setOnClickListener { undoLast() }
+                  }
+                  page.addView(undo)
+
+                  grid = GridLayout(this).apply {
+                      columnCount = 5
+                  }
+                  val gridLp = LinearLayout.LayoutParams(-1,-2)
+                  gridLp.topMargin = 15
+                  page.addView(grid,gridLp)
+
+                  for (n in 1..365) {
+                      val button = TextView(this).apply {
+                          text = n.toString()
+                          gravity = Gravity.CENTER
+                          textSize = 14f
+                          typeface = Typeface.DEFAULT_BOLD
+                          setTextColor(Color.WHITE)
+                          background = bg(
+                              if (done.contains(n)) green
+                              else Color.rgb(43,56,68),9
+                          )
+                          setOnClickListener { deposit(n) }
+                      }
+                      val params = GridLayout.LayoutParams().apply {
+                          width = 0
+                          height = 44
+                          columnSpec = GridLayout.spec(
+                              GridLayout.UNDEFINED,1f
+                          )
+                          setMargins(3,3,3,3)
+                      }
+                      grid.addView(button,params)
+                  }
+
+                  setContentView(scroll)
+                  refresh()
+              }
+
+              private fun deposit(n: Int) {
+                  if (done.contains(n)) {
+                      Toast.makeText(
+                          this,"এই নম্বর আগে জমা হয়েছে",
+                          Toast.LENGTH_SHORT
+                      ).show()
+                      return
+                  }
+                  done.add(n)
+                  prefs.edit()
+                      .putStringSet("done",done.map { it.toString() }.toSet())
+                      .putInt(todayKey(),prefs.getInt(todayKey(),0)+n)
+                      .putInt("last",n)
+                      .apply()
+                  showApp()
+                  Toast.makeText(
+                      this,"৳ $n জমা হয়েছে",
+                      Toast.LENGTH_SHORT
+                  ).show()
+              }
+
+              private fun undoLast() {
+                  val n = prefs.getInt("last",-1)
+                  if (n !in 1..365 || !done.contains(n)) {
+                      Toast.makeText(
+                          this,"বাতিল করার মতো জমা নেই",
+                          Toast.LENGTH_SHORT
+                      ).show()
+                      return
+                  }
+                  done.remove(n)
+                  prefs.edit()
+                      .putStringSet("done",done.map { it.toString() }.toSet())
+                      .putInt(todayKey(),
+                          (prefs.getInt(todayKey(),0)-n).coerceAtLeast(0))
+                      .remove("last")
+                      .apply()
+                  showApp()
+              }
+
+              private fun refresh() {
+                  total.text = "৳ ${done.sum()}"
+                  count.text = "জমা হয়েছে: ${done.size}"
+                  remaining.text = "বাকি: ${365-done.size}"
+              }
+
+              private fun todayKey() =
+                  "day_" + SimpleDateFormat(
+                      "yyyyMMdd",Locale.US
+                  ).format(Date())
+
+              private fun txt(
+                  s:String,c:Int,size:Float,bold:Boolean=false
+              ) = TextView(this).apply {
+                  text=s
+                  setTextColor(c)
+                  textSize=size
+                  if(bold) typeface=Typeface.DEFAULT_BOLD
+              }
+
+              private fun bg(c:Int,r:Int) =
+                  GradientDrawable().apply {
+                      setColor(c)
+                      cornerRadius=r.toFloat()
+                  }
+
+              private fun createChannel() {
+                  if(Build.VERSION.SDK_INT>=26) {
+                      val channel = NotificationChannel(
+                          "saving_reminder",
+                          "Savings Reminder",
+                          NotificationManager.IMPORTANCE_DEFAULT
+                      )
+                      getSystemService(
+                          NotificationManager::class.java
+                      ).createNotificationChannel(channel)
+                  }
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/erbrand/savings/ReminderReceiver.kt <<'EOF'
+          package com.erbrand.savings
+
+          import android.app.*
+          import android.content.*
+          import android.os.Build
+          import java.text.SimpleDateFormat
+          import java.util.*
+
+          class ReminderReceiver : BroadcastReceiver() {
+              override fun onReceive(context: Context, intent: Intent?) {
+                  val prefs = context.getSharedPreferences(
+                      "savings",Context.MODE_PRIVATE
+                  )
+                  val key = "day_" + SimpleDateFormat(
+                      "yyyyMMdd",Locale.US
+                  ).format(Date())
+
+                  if(prefs.getInt(key,0)==0) {
+                      val builder = if(Build.VERSION.SDK_INT>=26)
+                          Notification.Builder(context,"saving_reminder")
+                      else Notification.Builder(context)
+
+                      val notification = builder
+                          .setSmallIcon(android.R.drawable.ic_dialog_info)
+                          .setContentTitle("আজকের সঞ্চয় হয়নি!")
+                          .setContentText(
+                              "দয়া করে আজকের টাকা জমা দিন।"
+                          )
+                          .setAutoCancel(true)
+                          .build()
+
+                      val manager = context.getSystemService(
+                          Context.NOTIFICATION_SERVICE
+                      ) as NotificationManager
+                      manager.notify(365,notification)
+                  }
+                  schedule(context)
+              }
+
+              companion object {
+                  fun schedule(context:Context) {
+                      val alarm = context.getSystemService(
+                          Context.ALARM_SERVICE
+                      ) as AlarmManager
+
+                      val intent = Intent(
+                          context,ReminderReceiver::class.java
+                      )
+                      val pending = PendingIntent.getBroadcast(
+                          context,21,intent,
+                          PendingIntent.FLAG_UPDATE_CURRENT or
+                          PendingIntent.FLAG_IMMUTABLE
+                      )
+
+                      val time = Calendar.getInstance().apply {
+                          set(Calendar.HOUR_OF_DAY,21)
+                          set(Calendar.MINUTE,0)
+                          set(Calendar.SECOND,0)
+                          set(Calendar.MILLISECOND,0)
+                          if(timeInMillis<=System.currentTimeMillis())
+                              add(Calendar.DAY_OF_YEAR,1)
+                      }.timeInMillis
+
+                      if(Build.VERSION.SDK_INT>=23)
+                          alarm.setAndAllowWhileIdle(
+                              AlarmManager.RTC_WAKEUP,time,pending
+                          )
+                      else
+                          alarm.set(
+                              AlarmManager.RTC_WAKEUP,time,pending
+                          )
+                  }
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/erbrand/savings/BootReceiver.kt <<'EOF'
+          package com.erbrand.savings
+
+          import android.content.*
+
+          class BootReceiver : BroadcastReceiver() {
+              override fun onReceive(
+                  context:Context,intent:Intent?
+              ) {
+                  if(intent?.action==Intent.ACTION_BOOT_COMPLETED)
+                      ReminderReceiver.schedule(context)
+              }
+          }
+          EOF
+
+      - name: Build APK
+        run: gradle assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ER-Brand-Savings-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
